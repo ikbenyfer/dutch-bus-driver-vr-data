@@ -14,7 +14,8 @@ import sys
 import zipfile
 from collections import defaultdict
 
-REGIONS = {"haarlem": (52.352, 4.585, 52.418, 4.690), "haarlem15": (52.245, 4.416, 52.517, 4.858)}
+REGIONS = {"haarlem": (52.352, 4.585, 52.418, 4.690), "haarlem15": (52.245, 4.416, 52.517, 4.858),
+           "noordholland": (52.16, 4.48, 53.21, 5.36)}
 
 
 def rows(z, name):

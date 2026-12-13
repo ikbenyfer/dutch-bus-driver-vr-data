@@ -14,7 +14,8 @@ Kaartpakketten voor **Dutch Bus Driver VR** (Meta Quest 3). Als er een gebied bi
 | Regio | Gebied | Status |
 |---|---|---|
 | `haarlem` | Haarlem-centrum, ongeveer 7 × 7 km | klaar |
-| `haarlem15` | cirkel van 15 km rond Haarlem (alleen Noord-Holland) | in aanbouw |
+| `haarlem15` | cirkel van 15 km rond Haarlem (alleen Noord-Holland) | klaar |
+| `noordholland` | heel Noord-Holland | in aanbouw |
 
 ## Een gebied toevoegen
 

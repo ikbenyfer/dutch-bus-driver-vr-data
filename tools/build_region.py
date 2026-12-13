@@ -293,6 +293,145 @@ def add_box(tm, mat, cx, y0, cz, sx, sy, sz, color, yaw=0.0):
         add_quad(tm, mat, c[f[0]], c[f[1]], c[f[2]], c[f[3]], color)
 
 
+# ------------------------------------------------------------------ parallel workers
+CLASSES = [
+    ("pedestrian", (0.56, 0.46, 0.40)), ("parking", (0.33, 0.33, 0.35)), ("rail", (0.42, 0.38, 0.34)),
+    ("beach", (0.80, 0.74, 0.58)), ("pitch", (0.30, 0.52, 0.24)), ("grass", (0.34, 0.50, 0.22)),
+    ("wood", (0.22, 0.36, 0.16)), ("farm", (0.44, 0.54, 0.28)), ("industrial", (0.50, 0.50, 0.50)),
+    ("commercial", (0.54, 0.52, 0.49)), ("residential", (0.40, 0.45, 0.33)),
+]
+CHUNK = 8          # tiles per chunk side (2 km) handed to one worker task
+WORKERS = max(1, min(24, (os.cpu_count() or 4) - 2))
+
+
+class Index:
+    def __init__(self, geoms):
+        self.g = [x for x in geoms if x is not None and not x.is_empty]
+        self.t = shapely.STRtree(self.g) if self.g else None
+
+    def query(self, bx):
+        if self.t is None:
+            return []
+        return [self.g[i] for i in self.t.query(bx)]
+
+    def local(self, bx):
+        if self.t is None:
+            return Polygon()
+        idx = self.t.query(bx)
+        if len(idx) == 0:
+            return Polygon()
+        return safe_union([self.g[i] for i in idx]).intersection(bx)
+
+
+def _plain(tm):
+    return {m: dict(v) for m, v in tm.sub.items() if v["v"]}
+
+
+def _chunk_worker(job):
+    """Flat layers, quay walls and trees for the tiles of one chunk. Gets only the geometry near the chunk."""
+    tiles_list, g = job
+    fw = shapely.from_wkb
+    IW, IR, IC, IF, IK, IB = (Index(list(fw(g[n])) if g[n] else []) for n in ("water", "road", "cyc", "foot", "walk", "bld"))
+    IA = {cls: Index(list(fw(g["a_" + cls])) if g["a_" + cls] else []) for cls, _ in CLASSES}
+    WORLDc = fw(g["world"])
+    trees = g["trees"]
+    out, mapops, ntrees = [], [], 0
+    for k, (x0, z0, x1, z1) in tiles_list:
+        tb = box(x0, z0, x1, z1)
+        if not WORLDc.intersects(tb):
+            continue
+        bx = WORLDc.intersection(tb)
+        if bx.is_empty or bx.area < 1:
+            continue
+        tm = TileMesh()
+        Wt = IW.local(bx).buffer(0)
+        Rt = IR.local(bx)
+        Ct = IC.local(bx).difference(Rt)
+        Ft = IF.local(bx).difference(Rt).difference(Ct)
+        Kt = IK.local(bx).difference(Wt)
+        painted = safe_union([Wt, Kt])
+        areas_t = [("walk", Kt, (0.58, 0.56, 0.53))]
+        for cls, col in CLASSES:
+            ga = IA[cls].local(bx)
+            if ga.is_empty:
+                continue
+            ga = ga.difference(painted)
+            painted = safe_union([painted, ga])
+            areas_t.append((cls, ga, col))
+        Gt = bx.difference(Wt)
+        add_flat(tm, M_GROUND, Gt, 0.0, (0.36, 0.48, 0.25))
+        for cls, ga, col in areas_t:
+            add_flat(tm, M_AREA, ga, 0.0, col)
+        add_flat(tm, M_PATH, Ct, 0.0, (0.55, 0.24, 0.20))
+        add_flat(tm, M_PATH, Ft, 0.0, (0.62, 0.58, 0.54))
+        add_flat(tm, M_ROAD, Rt, 0.0, (0.25, 0.25, 0.27))
+        add_flat(tm, M_WATER, Wt, -0.8, (0.18, 0.24, 0.24), uvscale=0.05)
+        edge = bx.boundary
+        for pp in polys_of(Wt):
+            for ring in [pp.exterior] + list(pp.interiors):
+                c = list(ring.coords)
+                for i in range(len(c) - 1):
+                    (ax, az), (bx_, bz) = c[i], c[i + 1]
+                    L = math.hypot(bx_ - ax, bz - az)
+                    if L < 0.05:
+                        continue
+                    mx, mz = (ax + bx_) / 2, (az + bz) / 2
+                    if edge.distance(Point(mx, mz)) < 0.05:
+                        continue
+                    q = [(ax, 0.0, az), (ax, -0.85, az), (bx_, -0.85, bz), (bx_, 0.0, bz)]
+                    nx_, nz_ = -(bz - az) / L, (bx_ - ax) / L
+                    if not pp.contains(Point(mx + nx_ * 0.05, mz + nz_ * 0.05)):
+                        q = q[::-1]
+                    add_quad(tm, M_SOLID, q[0], q[1], q[2], q[3], (0.33, 0.24, 0.20))
+        cand = list(trees.get(k, []))
+        dens = {"wood": 80.0, "grass": 550.0, "residential": 1300.0}
+        for cls, ga, _ in areas_t:
+            if cls not in dens or ga.is_empty:
+                continue
+            nn = int(ga.area / dens[cls])
+            if nn == 0:
+                continue
+            rng = np.random.default_rng((k[0] * 7919 + k[1] * 104729 + len(cls)) % (2 ** 31))
+            pts = rng.uniform((x0, z0), (x1, z1), size=(nn * 3, 2))
+            ins = shapely.contains_xy(ga, pts[:, 0], pts[:, 1])
+            for (x, z) in pts[ins][:nn]:
+                cand.append((x, z, int(x * 31 + z * 17)))
+        Bt = IB.local(bx)
+        if cand:
+            blocked = safe_union([Rt, Wt, Bt]).buffer(1.0)
+            arr = np.array([(x, z) for x, z, _ in cand])
+            okk = ~shapely.contains_xy(blocked, arr[:, 0], arr[:, 1]) & shapely.contains_xy(bx, arr[:, 0], arr[:, 1])
+            for (x, z, sd), good in zip(cand, okk):
+                if good:
+                    hh = 7.0 + hrand(sd) * 9.0
+                    tree_mesh(tm, x, z, hh, hh * 0.28, sd)
+                    ntrees += 1
+        # 2D map drawing operations (same order as MapCanvas.tile)
+        ops = []
+        for cls, ga, _ in reversed(areas_t):
+            ops.append((MapCanvas.CMAP.get(cls, (230, 230, 225)), [np.asarray(pp.exterior.coords) for pp in polys_of(ga) if pp.area >= 4]))
+        for gg, col in ((Wt, (156, 192, 226)), (Bt, (205, 196, 188)), (Ft, (238, 236, 232)), (Ct, (226, 170, 160)), (Rt, (255, 255, 255))):
+            ops.append((col, [np.asarray(pp.exterior.coords) for pp in polys_of(gg) if pp.area >= 4]))
+        mapops.append(ops)
+        out.append((k, _plain(tm)))
+    return out, mapops, ntrees
+
+
+def _bld_worker(job):
+    minx, minz, maxx, maxz, items = job
+    tl = Tiles(minx, minz, maxx, maxz)
+    for oid, t, b, wkb in items:
+        build_one(tl, oid, t, b, shapely.from_wkb(wkb))
+    return [(k, _plain(tm)) for k, tm in tl.t.items()]
+
+
+def merge_into(tiles, results):
+    for k, sub in results:
+        tm = tiles.get(k)
+        for mat, sv in sub.items():
+            tm.add(mat % 100, sv["v"], sv["n"], sv["uv"], sv["c"], sv["t"])
+
+
 # ------------------------------------------------------------------ main build
 def main():
     src, ttpath, out = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -619,12 +758,7 @@ def main():
             cyc_bufs.append(ls.buffer(wy["width"] / 2, cap_style=1, join_style=1, quad_segs=3))
         elif h in ("footway", "pedestrian", "path", "steps", "track"):
             foot_bufs.append(ls.buffer(wy["width"] / 2, cap_style=1, join_style=1, quad_segs=3))
-    classes = [
-        ("pedestrian", (0.56, 0.46, 0.40)), ("parking", (0.33, 0.33, 0.35)), ("rail", (0.42, 0.38, 0.34)),
-        ("beach", (0.80, 0.74, 0.58)), ("pitch", (0.30, 0.52, 0.24)), ("grass", (0.34, 0.50, 0.22)),
-        ("wood", (0.22, 0.36, 0.16)), ("farm", (0.44, 0.54, 0.28)), ("industrial", (0.50, 0.50, 0.50)),
-        ("commercial", (0.54, 0.52, 0.49)), ("residential", (0.40, 0.45, 0.33)),
-    ]
+    classes = CLASSES
     buckets = defaultdict(list)
     for a in D["areas"]:
         t = a["tags"]
@@ -663,26 +797,14 @@ def main():
             except Exception:  # noqa: BLE001
                 pass
 
-    class Index:
-        def __init__(self, geoms):
-            self.g = [x for x in geoms if x is not None and not x.is_empty]
-            self.t = shapely.STRtree(self.g) if self.g else None
-
-        def local(self, bx):
-            if self.t is None:
-                return Polygon()
-            idx = self.t.query(bx)
-            if len(idx) == 0:
-                return Polygon()
-            return safe_union([self.g[i] for i in idx]).intersection(bx)
-
     IW, IR, IC, IF, IK = Index(water_polys), Index(road_bufs), Index(cyc_bufs), Index(foot_bufs), Index(walk_bufs)
     IA = {cls: Index(buckets[cls]) for cls, _ in classes}
     shapely.prepare(WORLD)
 
-    print("buildings ...")
+    print("buildings ...", flush=True)
     footprints = build_buildings(D, P, tiles, WORLD)
     IB = Index([Polygon(f).buffer(0) for f in footprints if len(f) >= 3])
+    print(f"  {len(footprints)} buildings", flush=True)
 
     tree_pts = defaultdict(list)
     for p in D["points"]:
@@ -690,83 +812,42 @@ def main():
             x, z = P(p["lat"], p["lon"])
             tree_pts[tiles.key(x, z)].append((x, z, p["id"]))
     MAP = MapCanvas(minx, minz, maxx, maxz)
-    print("tiles: flat layers, quays, trees ...")
+    print(f"tiles: flat layers, quays, trees ({WORKERS} processes) ...", flush=True)
+    chunks = defaultdict(list)
+    for k, bb in tiles.boxes():
+        chunks[(k[0] // CHUNK, k[1] // CHUNK)].append((k, bb))
+
+    def jobs():
+        tw = shapely.to_wkb
+        for ck, lst in chunks.items():
+            x0 = min(bb[0] for _, bb in lst); z0 = min(bb[1] for _, bb in lst)
+            x1 = max(bb[2] for _, bb in lst); z1 = max(bb[3] for _, bb in lst)
+            cb = box(x0, z0, x1, z1)
+            if not WORLD.intersects(cb):
+                continue
+            g = {"world": tw(WORLD.intersection(cb))}
+            for n, ix in (("water", IW), ("road", IR), ("cyc", IC), ("foot", IF), ("walk", IK), ("bld", IB)):
+                g[n] = list(tw(ix.query(cb))) if ix.t is not None else []
+            for cls, _ in CLASSES:
+                g["a_" + cls] = list(tw(IA[cls].query(cb))) if IA[cls].t is not None else []
+            g["trees"] = {k: tree_pts[k] for k, _ in lst if k in tree_pts}
+            yield lst, g
+
     ntrees = 0
-    total = tiles.nx * tiles.nz
-    for count, (k, (x0, z0, x1, z1)) in enumerate(tiles.boxes()):
-        if count % 1000 == 0:
-            print(f"  tile {count}/{total}")
-        tb = box(x0, z0, x1, z1)
-        if not WORLD.intersects(tb):
-            continue
-        bx = WORLD.intersection(tb)
-        if bx.is_empty or bx.area < 1:
-            continue
-        tm = tiles.get(k)
-        Wt = IW.local(bx).buffer(0)
-        Rt = IR.local(bx)
-        Ct = IC.local(bx).difference(Rt)
-        Ft = IF.local(bx).difference(Rt).difference(Ct)
-        Kt = IK.local(bx).difference(Wt)
-        painted = safe_union([Wt, Kt])
-        areas_t = [("walk", Kt, (0.58, 0.56, 0.53))]
-        for cls, col in classes:
-            g = IA[cls].local(bx)
-            if g.is_empty:
-                continue
-            g = g.difference(painted)
-            painted = safe_union([painted, g])
-            areas_t.append((cls, g, col))
-        Gt = bx.difference(Wt)
-        add_flat(tm, M_GROUND, Gt, 0.0, (0.36, 0.48, 0.25))
-        for cls, g, col in areas_t:
-            add_flat(tm, M_AREA, g, 0.0, col)
-        add_flat(tm, M_PATH, Ct, 0.0, (0.55, 0.24, 0.20))
-        add_flat(tm, M_PATH, Ft, 0.0, (0.62, 0.58, 0.54))
-        add_flat(tm, M_ROAD, Rt, 0.0, (0.25, 0.25, 0.27))
-        add_flat(tm, M_WATER, Wt, -0.8, (0.18, 0.24, 0.24), uvscale=0.05)
-        # quay walls (skip edges that only come from the tile / world clipping)
-        edge = bx.boundary
-        for p in polys_of(Wt):
-            for ring in [p.exterior] + list(p.interiors):
-                c = list(ring.coords)
-                for i in range(len(c) - 1):
-                    (ax, az), (bx_, bz) = c[i], c[i + 1]
-                    L = math.hypot(bx_ - ax, bz - az)
-                    if L < 0.05:
-                        continue
-                    mx, mz = (ax + bx_) / 2, (az + bz) / 2
-                    if edge.distance(Point(mx, mz)) < 0.05:
-                        continue
-                    q = [(ax, 0.0, az), (ax, -0.85, az), (bx_, -0.85, bz), (bx_, 0.0, bz)]
-                    nx_, nz_ = -(bz - az) / L, (bx_ - ax) / L
-                    if not p.contains(Point(mx + nx_ * 0.05, mz + nz_ * 0.05)):
-                        q = q[::-1]
-                    add_quad(tm, M_SOLID, q[0], q[1], q[2], q[3], (0.33, 0.24, 0.20))
-        # trees: OSM trees + deterministic scatter in woods / parks / gardens
-        cand = list(tree_pts.get(k, []))
-        dens = {"wood": 80.0, "grass": 550.0, "residential": 1300.0}
-        for cls, g, _ in areas_t:
-            if cls not in dens or g.is_empty:
-                continue
-            nn = int(g.area / dens[cls])
-            if nn == 0:
-                continue
-            rng = np.random.default_rng((k[0] * 7919 + k[1] * 104729 + len(cls)) % (2 ** 31))
-            pts = rng.uniform((x0, z0), (x1, z1), size=(nn * 3, 2))
-            ins = shapely.contains_xy(g, pts[:, 0], pts[:, 1])
-            for (x, z) in pts[ins][:nn]:
-                cand.append((x, z, int(x * 31 + z * 17)))
-        if cand:
-            blocked = safe_union([Rt, Wt, IB.local(bx)]).buffer(1.0)
-            arr = np.array([(x, z) for x, z, _ in cand])
-            okk = ~shapely.contains_xy(blocked, arr[:, 0], arr[:, 1]) & shapely.contains_xy(bx, arr[:, 0], arr[:, 1])
-            for (x, z, sd), good in zip(cand, okk):
-                if good:
-                    hh = 7.0 + hrand(sd) * 9.0
-                    tree_mesh(tm, x, z, hh, hh * 0.28, sd)
-                    ntrees += 1
-        MAP.tile(areas_t, Wt, Rt, Ct, Ft, IB.local(bx))
+    import multiprocessing as mp
+    with mp.Pool(WORKERS) as pool:
+        done = 0
+        for out_, mapops, nt in pool.imap_unordered(_chunk_worker, jobs(), chunksize=1):
+            merge_into(tiles, out_)
+            for ops in mapops:
+                for col, rings in ops:
+                    for r in rings:
+                        if len(r) >= 3:
+                            MAP.dr.polygon([MAP.T(x, z) for x, z in r], fill=col)
+            ntrees += nt
+            done += 1
+            if done % 50 == 0:
+                print(f"  chunk {done}/{len(chunks)}", flush=True)
     print(f"  {ntrees} trees")
 
     print("markings ...")
@@ -1072,6 +1153,7 @@ def parse_m(v):
 
 def build_buildings(D, P, tiles, WORLD):
     footprints = []
+    pending = []
     count = 0
     for a in D["areas"]:
         t = a["tags"]
@@ -1094,10 +1176,20 @@ def build_buildings(D, P, tiles, WORLD):
                 pg = shapely.geometry.polygon.orient(pg.simplify(0.15), 1.0)
                 if pg.is_empty or not isinstance(pg, Polygon):
                     continue
-                build_one(tiles, a["id"], t, b, pg)
+                pending.append((a["id"], t, b, pg))
                 footprints.append([(round(x, 2), round(z, 2)) for x, z in list(pg.exterior.coords)[:-1]])
                 count += 1
-    print(f"  {count} buildings")
+    # mesh the buildings in parallel, grouped by chunk
+    groups = defaultdict(list)
+    for oid, t, b, pg in pending:
+        c = pg.centroid
+        k = tiles.key(c.x, c.y)
+        groups[(k[0] // CHUNK, k[1] // CHUNK)].append((oid, t, b, shapely.to_wkb(pg)))
+    ext = (tiles.minx, tiles.minz, tiles.minx + tiles.nx * TILE, tiles.minz + tiles.nz * TILE)
+    import multiprocessing as mp
+    with mp.Pool(WORKERS) as pool:
+        for res in pool.imap_unordered(_bld_worker, [ext + (items,) for items in groups.values()], chunksize=1):
+            merge_into(tiles, res)
     return footprints
 
 

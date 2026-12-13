@@ -18,6 +18,25 @@
       "sources": "OpenStreetMap (ODbL), OVapi GTFS 2026-12-15",
       "packUrl": "https://github.com/ikbenyfer/dutch-bus-driver-vr-data/releases/download/haarlem-v1/haarlem.ybus",
       "mapUrl": "https://github.com/ikbenyfer/dutch-bus-driver-vr-data/releases/download/haarlem-v1/haarlem_map.png"
+    },
+    {
+      "id": "haarlem15",
+      "title": "Haarlem en omgeving (15 km)",
+      "version": 1,
+      "bbox": [
+        52.245,
+        4.416,
+        52.517,
+        4.858
+      ],
+      "pack": "maps/haarlem15.ybus",
+      "map": "maps/haarlem15_map.png",
+      "bytes": 385409637,
+      "sha256": "b23731933af8c2b3da653a26f3b7c7fa11b4e1b33fabd5546f5f7d730035ddc3",
+      "sources": "OpenStreetMap (ODbL), OVapi GTFS 2026-12-15",
+      "packUrl": "https://github.com/ikbenyfer/dutch-bus-driver-vr-data/releases/download/haarlem15-v1/haarlem15.ybus",
+      "mapUrl": "https://github.com/ikbenyfer/dutch-bus-driver-vr-data/releases/download/haarlem15-v1/haarlem15_map.png",
+      "parts": []
     }
   ]
 }

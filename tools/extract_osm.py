@@ -19,6 +19,8 @@ REGIONS = {
     "haarlem": (52.352, 4.585, 52.418, 4.690),
     # 15 km around Haarlem centre (52.381, 4.637); build_region.py clips to the circle
     "haarlem15": (52.245, 4.416, 52.517, 4.858),
+    # the whole province of Noord-Holland (the PBF only contains NH, so the box may overlap neighbours)
+    "noordholland": (52.16, 4.48, 53.21, 5.36),
 }
 MARGIN = 0.03  # degrees: route member ways a bit outside the box are kept (for trimming later)
 
