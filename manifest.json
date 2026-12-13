@@ -1,0 +1,21 @@
+{
+  "format": 2,
+  "regions": [
+    {
+      "id": "haarlem",
+      "title": "Haarlem-centrum (ca. 7 km)",
+      "version": 1,
+      "bbox": [
+        52.352,
+        4.585,
+        52.418,
+        4.69
+      ],
+      "pack": "maps/haarlem.ybus",
+      "map": "maps/haarlem_map.png",
+      "bytes": 79827410,
+      "sha256": "54d4d2e10e42128d78c8123fa56fe25f1f09be31dbd046cbe5831a3def24788a",
+      "sources": "OpenStreetMap (ODbL), OVapi GTFS 2026-12-15"
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+*.json.gz
+*.osm.pbf
+*.zip
+osm_*.json
+timetable_*.json
+out/
+__pycache__/
+*.apk
+.env
+*.key
