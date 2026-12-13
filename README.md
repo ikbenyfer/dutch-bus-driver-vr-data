@@ -24,7 +24,13 @@ python -I tools/build_timetable.py gtfs-nl.zip timetable_<regio>.json <regio>
 python -I tools/build_region.py osm_<regio>.json timetable_<regio>.json out
 ```
 
-Zet daarna `out/StreamingAssets/Maps/<regio>.ybus` en `out/Resources/Maps/<regio>_map.png` in `maps/`. Werk `manifest.json` bij en voer een commit en push uit.
+Zet daarna `out/StreamingAssets/Maps/<regio>.ybus` en `out/Resources/Maps/<regio>_map.png` in `maps/`. Maak een release met beide bestanden:
+
+```
+gh release create <regio>-v<versie> maps/<regio>.ybus maps/<regio>_map.png
+```
+
+Voeg het gebied toe aan `manifest.json` (met `packUrl`, `mapUrl`, `bytes`, `sha256`, `version`) en voer een commit en push uit. De game leest `manifest.json` en downloadt de pakketten uit de releases (zonder downloadlimiet).
 
 Het gebied voeg je eerst toe aan `REGIONS` in `extract_osm.py` en in `build_timetable.py`. Bij een cirkel komt het middelpunt ook in `CENTRES` in `build_region.py`.
 

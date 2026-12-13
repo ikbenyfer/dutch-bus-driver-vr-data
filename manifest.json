@@ -15,7 +15,9 @@
       "map": "maps/haarlem_map.png",
       "bytes": 79827410,
       "sha256": "54d4d2e10e42128d78c8123fa56fe25f1f09be31dbd046cbe5831a3def24788a",
-      "sources": "OpenStreetMap (ODbL), OVapi GTFS 2026-12-15"
+      "sources": "OpenStreetMap (ODbL), OVapi GTFS 2026-12-15",
+      "packUrl": "https://github.com/ikbenyfer/dutch-bus-driver-vr-data/releases/download/haarlem-v1/haarlem.ybus",
+      "mapUrl": "https://github.com/ikbenyfer/dutch-bus-driver-vr-data/releases/download/haarlem-v1/haarlem_map.png"
     }
   ]
 }
